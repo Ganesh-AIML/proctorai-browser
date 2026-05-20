@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>ProctorAI — Evaluation Dashboard</title>
+  <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Rajdhani:wght@400;600;700&display=swap" rel="stylesheet"/>
+
+  <!-- TensorFlow.js + COCO-SSD for Object/Person Detection -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+  <!-- MediaPipe Face Landmarker -->
+<script type="module">
+import { FilesetResolver, FaceLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/vision_bundle.mjs";
+window.FilesetResolver = FilesetResolver;
+window.FaceLandmarker = FaceLandmarker;
+</script>
+
+  <style>
+    :root {
+      --bg:        #05080f;
+      --surface:   #0b1120;
+      --panel:     #0e1a2e;
+      --border:    #1a3050;
+      --accent:    #00d4ff;
+      --accent2:   #ff3c6e;
+      --green:     #00ff88;
+      --yellow:    #ffd93d;
+      --text:      #c8e0f4;
+      --muted:     #4a6580;
+      --font-mono: 'Share Tech Mono', monospace;
+      --font-ui:   'Rajdhani', sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-ui);
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* animated grid bg */
+    body::before {
+      content: '';
+      position: fixed; inset: 0;
+      background-image:
+        linear-gradient(rgba(0,212,255,0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0,212,255,0.03) 1px, transparent 1px);
+      background-size: 40px 40px;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .shell {
+      position: relative; z-index: 1;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 24px 16px 40px;
+    }
+
+    /* ── HEADER ── */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+      margin-bottom: 24px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+    }
+    .brand-icon {
+      width: 36px; height: 36px;
+      border: 2px solid var(--accent);
+      border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      color: var(--accent);
+      font-size: 18px;
+    }
+    .brand-name {
+      font-size: 22px; font-weight: 700; letter-spacing: 3px;
+      color: #fff;
+    }
+    .brand-name span { color: var(--accent); }
+    .header-status {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .dot {
+      display: inline-block;
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--muted);
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    .dot.active { background: var(--green); box-shadow: 0 0 6px var(--green); animation: pulse 1.5s infinite; }
+    .dot.error  { background: var(--accent2); box-shadow: 0 0 6px var(--accent2); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+    /* ── LOADING SCREEN ── */
+    #loading-screen {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 40px 32px;
+      text-align: center;
+      margin-bottom: 20px;
+    }
+    #loading-screen h3 {
+      font-size: 20px; font-weight: 700; letter-spacing: 2px;
+      color: var(--accent); margin-bottom: 10px;
+    }
+    #load-msg { font-family: var(--font-mono); font-size: 13px; color: var(--muted); margin-bottom: 22px; }
+    .progress-bar-wrap {
+      width: 100%; background: var(--border); border-radius: 4px; height: 6px; overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 6px; background: var(--accent);
+      border-radius: 4px;
+      width: 0%;
+      transition: width 0.4s ease;
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    /* ── START SCREEN ── */
+    #start-screen {
+      display: none;
+      text-align: center;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 40px 32px;
+      margin-bottom: 20px;
+    }
+    #start-screen h3 {
+      font-size: 22px; font-weight: 700; letter-spacing: 2px; color: #fff; margin-bottom: 8px;
+    }
+    #start-screen p { font-size: 14px; color: var(--muted); margin-bottom: 28px; font-family: var(--font-mono); }
+
+    #start-btn {
+      background: transparent;
+      border: 2px solid var(--accent);
+      color: var(--accent);
+      font-family: var(--font-ui);
+      font-size: 18px; font-weight: 700;
+      letter-spacing: 3px;
+      padding: 16px 56px;
+      border-radius: 6px;
+      cursor: pointer;
+      position: relative;
+      overflow: hidden;
+      transition: color .25s, background .25s, box-shadow .25s;
+    }
+    #start-btn::before {
+      content: '';
+      position: absolute; inset: 0;
+      background: var(--accent);
+      transform: translateX(-101%);
+      transition: transform .3s ease;
+      z-index: 0;
+    }
+    #start-btn:hover::before { transform: translateX(0); }
+    #start-btn:hover { color: #000; box-shadow: 0 0 24px rgba(0,212,255,.5); }
+    #start-btn span { position: relative; z-index: 1; }
+
+    /* ── MAIN LAYOUT ── */
+    #main-screen { display: none; }
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1fr 300px;
+      gap: 16px;
+    }
+
+    /* ── VIDEO PANEL ── */
+    .cam-panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .cam-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .cam-label { font-size: 13px; font-weight: 700; letter-spacing: 2px; color: var(--accent); }
+    .cam-badge {
+      font-family: var(--font-mono); font-size: 10px;
+      background: rgba(0,212,255,.08);
+      border: 1px solid rgba(0,212,255,.2);
+      color: var(--accent); padding: 2px 8px; border-radius: 3px;
+    }
+    .video-wrap {
+      position: relative;
+      width: 100%; aspect-ratio: 4/3;
+      background: #000;
+    }
+    #webcam, #overlay {
+      position: absolute; top:0; left:0;
+      width: 100%; height: 100%;
+      transform: scaleX(-1);
+    }
+    #overlay { z-index: 2; }
+
+    /* scan-line overlay */
+    .scanlines {
+      position: absolute; inset: 0; z-index: 3; pointer-events: none;
+      background: repeating-linear-gradient(
+        0deg, transparent, transparent 2px, rgba(0,0,0,.08) 2px, rgba(0,0,0,.08) 4px
+      );
+    }
+
+    /* corner decorations */
+    .corner {
+      position: absolute; width: 18px; height: 18px;
+      border-color: var(--accent); border-style: solid; z-index: 4;
+      opacity: 0.6;
+    }
+    .corner.tl { top: 8px; left: 8px;  border-width: 2px 0 0 2px; }
+    .corner.tr { top: 8px; right: 8px; border-width: 2px 2px 0 0; }
+    .corner.bl { bottom: 8px; left: 8px;  border-width: 0 0 2px 2px; }
+    .corner.br { bottom: 8px; right: 8px; border-width: 0 2px 2px 0; }
+
+    /* status bar under cam */
+    .cam-status-bar {
+      display: flex; gap: 8px; flex-wrap: wrap;
+      padding: 10px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .pill {
+      font-family: var(--font-mono); font-size: 10px;
+      padding: 3px 10px; border-radius: 20px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      transition: all .3s;
+    }
+    .pill.ok    { border-color: var(--green);  color: var(--green);  background: rgba(0,255,136,.06); }
+    .pill.warn  { border-color: var(--yellow); color: var(--yellow); background: rgba(255,217,61,.06); }
+    .pill.alert { border-color: var(--accent2);color: var(--accent2);background: rgba(255,60,110,.06); }
+
+    /* ── RIGHT PANEL ── */
+    .right-col { display: flex; flex-direction: column; gap: 14px; }
+
+    .info-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .card-head {
+      padding: 9px 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      font-size: 11px; font-weight: 700; letter-spacing: 2px;
+      color: var(--muted);
+    }
+    .card-body { padding: 12px 14px; }
+
+    /* score */
+    .score-ring {
+      display: flex; flex-direction: column; align-items: center;
+      padding: 14px 0 10px;
+    }
+    .score-circle {
+      width: 90px; height: 90px;
+      border-radius: 50%;
+      border: 4px solid var(--green);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 28px; font-weight: 700;
+      color: var(--green);
+      margin-bottom: 8px;
+      transition: border-color .4s, color .4s;
+      box-shadow: 0 0 18px rgba(0,255,136,.15);
+    }
+    .score-circle.warn  { border-color: var(--yellow); color: var(--yellow); box-shadow: 0 0 18px rgba(255,217,61,.15); }
+    .score-circle.alert { border-color: var(--accent2); color: var(--accent2); box-shadow: 0 0 18px rgba(255,60,110,.15); }
+    .score-label { font-size: 11px; color: var(--muted); letter-spacing: 2px; }
+
+    /* metric rows */
+    .metric { display: flex; justify-content: space-between; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .metric:last-child { border: none; }
+    .metric-name { color: var(--muted); }
+    .metric-val  { font-family: var(--font-mono); font-size: 12px; color: var(--accent); }
+    .metric-val.bad { color: var(--accent2); }
+
+    /* violations count */
+    .vcount {
+      display: grid; grid-template-columns: 1fr 1fr;
+      gap: 8px; padding: 8px 0;
+    }
+    .vcell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      text-align: center;
+    }
+    .vcell-num  { font-size: 22px; font-weight: 700; font-family: var(--font-mono); color: #fff; }
+    .vcell-name { font-size: 10px; color: var(--muted); margin-top: 2px; letter-spacing: 1px; }
+    .vcell.active .vcell-num { color: var(--accent2); }
+
+    /* STOP btn */
+    #stop-btn {
+      width: 100%;
+      background: transparent;
+      border: 1px solid var(--accent2);
+      color: var(--accent2);
+      font-family: var(--font-ui);
+      font-size: 14px; font-weight: 700; letter-spacing: 2px;
+      padding: 10px; border-radius: 6px; cursor: pointer;
+      transition: background .2s, color .2s;
+    }
+    #stop-btn:hover { background: var(--accent2); color: #fff; }
+
+    /* ── LOG CONSOLE ── */
+    .console-panel {
+      margin-top: 16px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .console-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 9px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .console-title { font-size: 11px; font-weight: 700; letter-spacing: 2px; color: var(--muted); }
+    .console-clear {
+      font-family: var(--font-mono); font-size: 10px; cursor: pointer;
+      color: var(--muted); border: none; background: none; padding: 2px 6px;
+      border: 1px solid var(--border); border-radius: 3px;
+    }
+    .console-clear:hover { color: var(--accent); border-color: var(--accent); }
+    #terminal {
+      height: 160px; overflow-y: auto;
+      padding: 10px 16px;
+      font-family: var(--font-mono); font-size: 12px;
+      line-height: 1.8;
+    }
+    #terminal::-webkit-scrollbar { width: 4px; }
+    #terminal::-webkit-scrollbar-track { background: transparent; }
+    #terminal::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+    .log-info  { color: var(--green); }
+    .log-warn  { color: var(--yellow); }
+    .log-error { color: var(--accent2); }
+    .log-sys   { color: var(--muted); }
+
+    /* responsive */
+    @media(max-width: 680px) {
+      .main-grid { grid-template-columns: 1fr; }
+      .right-col { flex-direction: row; flex-wrap: wrap; }
+      .info-card { flex: 1 1 200px; }
+    }
+  </style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- HEADER -->
+  <header>
+    <div class="brand">
+      <div class="brand-icon">◈</div>
+      <div class="brand-name">PROCTOR<span>AI</span></div>
+    </div>
+    <div class="header-status">
+      <span class="dot" id="sys-dot"></span>
+      <span id="sys-state">LOADING MODELS</span>
+    </div>
+  </header>
+
+  <!-- LOADING SCREEN -->
+  <div id="loading-screen">
+    <h3>INITIALIZING AI ENGINES</h3>
+    <p id="load-msg">Fetching model weights from CDN…</p>
+    <div class="progress-bar-wrap">
+      <div class="progress-bar-fill" id="prog-bar"></div>
+    </div>
+  </div>
+
+  <!-- START SCREEN -->
+  <div id="start-screen">
+    <h3>SYSTEM READY</h3>
+    <p>Both AI engines loaded. Grant camera access to begin proctoring session.</p>
+    <button id="start-btn" onclick="startProctoring()"><span>▶ START PROCTORING</span></button>
+  </div>
+
+  <!-- MAIN SCREEN -->
+  <div id="main-screen">
+    <div class="main-grid">
+
+      <!-- Camera -->
+      <div class="cam-panel">
+        <div class="cam-header">
+          <span class="cam-label">LIVE FEED</span>
+          <span class="cam-badge" id="fps-badge">-- FPS</span>
+        </div>
+        <div class="video-wrap">
+          <video id="webcam" autoplay playsinline muted></video>
+          <canvas id="overlay"></canvas>
+          <div class="scanlines"></div>
+          <div class="corner tl"></div>
+          <div class="corner tr"></div>
+          <div class="corner bl"></div>
+          <div class="corner br"></div>
+        </div>
+        <div class="cam-status-bar">
+          <span class="pill" id="pill-face">● FACE</span>
+          <span class="pill" id="pill-pose">● POSE</span>
+          <span class="pill" id="pill-obj">● OBJECTS</span>
+          <span class="pill" id="pill-multi">● MULTI-PERSON</span>
+        </div>
+      </div>
+
+      <!-- Right column -->
+      <div class="right-col">
+
+        <!-- Integrity Score -->
+        <div class="info-card">
+          <div class="card-head">INTEGRITY SCORE</div>
+          <div class="score-ring">
+            <div class="score-circle" id="score-circle">100</div>
+            <div class="score-label">SESSION SCORE</div>
+          </div>
+        </div>
+
+        <!-- Metrics -->
+        <div class="info-card">
+          <div class="card-head">LIVE METRICS</div>
+          <div class="card-body">
+            <div class="metric"><span class="metric-name">Yaw Angle</span><span class="metric-val" id="m-yaw">0.0°</span></div>
+            <div class="metric"><span class="metric-name">Face Status</span><span class="metric-val" id="m-face">PRESENT</span></div>
+            <div class="metric"><span class="metric-name">Persons</span><span class="metric-val" id="m-persons">1</span></div>
+            <div class="metric"><span class="metric-name">Objects</span><span class="metric-val" id="m-objects">0</span></div>
+            <div class="metric"><span class="metric-name">Session</span><span class="metric-val" id="m-time">00:00</span></div>
+          </div>
+        </div>
+
+        <!-- Violation counts -->
+        <div class="info-card">
+          <div class="card-head">VIOLATIONS</div>
+          <div class="card-body">
+            <div class="vcount">
+              <div class="vcell" id="vc-gaze">
+                <div class="vcell-num" id="vn-gaze">0</div>
+                <div class="vcell-name">GAZE AWAY</div>
+              </div>
+              <div class="vcell" id="vc-face">
+                <div class="vcell-num" id="vn-face">0</div>
+                <div class="vcell-name">NO FACE</div>
+              </div>
+              <div class="vcell" id="vc-obj">
+                <div class="vcell-num" id="vn-obj">0</div>
+                <div class="vcell-name">OBJECTS</div>
+              </div>
+              <div class="vcell" id="vc-multi">
+                <div class="vcell-num" id="vn-multi">0</div>
+                <div class="vcell-name">MULTI-PERSON</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button id="stop-btn" onclick="stopProctoring()">■ STOP SESSION</button>
+      </div>
+    </div>
+
+    <!-- Console log -->
+    <div class="console-panel">
+      <div class="console-head">
+        <span class="console-title">EVENT LOG</span>
+        <button class="console-clear" onclick="clearLog()">CLEAR</button>
+      </div>
+      <div id="terminal"></div>
+    </div>
+  </div><!-- /main-screen -->
+
+</div><!-- /shell -->
+
+<script>
+// ─────────────────────────────────────────────
+// STATE
+// ─────────────────────────────────────────────
+let faceLandmarker = null;
+let cocoModel      = null;
+let stream         = null;
+let rafId          = null;
+let running        = false;
+
+const violations = { gaze: 0, face: 0, obj: 0, multi: 0 };
+let score          = 100;
+let lastYoloTime   = 0;
+let sessionStart   = 0;
+let frameCount     = 0;
+let lastFpsTime    = 0;
+let fps            = 0;
+
+// cooldown: don't spam same violation every frame
+const cooldown     = {};
+const COOLDOWN_MS  = 2000;
+
+const FLAGGED_OBJECTS = ['cell phone','laptop','book','remote','keyboard','mouse'];
+
+// ─────────────────────────────────────────────
+// DOM refs
+// ─────────────────────────────────────────────
+const video       = document.getElementById('webcam');
+const canvas      = document.getElementById('overlay');
+const ctx         = canvas.getContext('2d');
+const terminal    = document.getElementById('terminal');
+
+// ─────────────────────────────────────────────
+// LOGGER
+// ─────────────────────────────────────────────
+function log(msg, type = 'sys') {
+  const div = document.createElement('div');
+  div.className = `log-${type}`;
+  const t = new Date().toLocaleTimeString('en-IN', {hour12:false});
+  div.textContent = `[${t}] ${msg}`;
+  terminal.appendChild(div);
+  terminal.scrollTop = terminal.scrollHeight;
+  // keep last 200 entries
+  while (terminal.children.length > 200) terminal.removeChild(terminal.firstChild);
+}
+
+function clearLog() { terminal.innerHTML = ''; }
+
+// ─────────────────────────────────────────────
+// PROGRESS BAR HELPER
+// ─────────────────────────────────────────────
+function setProgress(pct, msg) {
+  document.getElementById('prog-bar').style.width = pct + '%';
+  document.getElementById('load-msg').textContent = msg;
+}
+
+// ─────────────────────────────────────────────
+// LOAD MODELS
+// ─────────────────────────────────────────────
+async function loadModels() {
+  try {
+    setProgress(10, 'Loading MediaPipe WASM runtime…');
+    const FaceLandmarker   = window.FaceLandmarker;
+    const FilesetResolver  = window.FilesetResolver;
+    if (!FaceLandmarker || !FilesetResolver) throw new Error("MediaPipe not loaded yet");
+
+    const vision = await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+    );
+    setProgress(35, 'Compiling FaceLandmarker model…');
+
+    faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+        delegate: 'GPU'
+      },
+      outputFacialTransformationMatrixes: true,
+      numFaces: 1,
+      runningMode: 'VIDEO'
+    });
+    setProgress(60, 'FaceLandmarker ready. Loading COCO-SSD…');
+    log('> MediaPipe FaceLandmarker loaded.', 'info');
+
+    cocoModel = await cocoSsd.load();
+    setProgress(95, 'COCO-SSD object detector ready…');
+    log('> COCO-SSD object detector loaded.', 'info');
+
+    setProgress(100, 'All engines ready.');
+    document.getElementById('sys-dot').classList.add('active');
+    document.getElementById('sys-state').textContent = 'READY';
+
+    setTimeout(() => {
+      document.getElementById('loading-screen').style.display = 'none';
+      document.getElementById('start-screen').style.display   = 'block';
+    }, 500);
+
+  } catch (err) {
+    setProgress(0, 'ERROR: ' + err.message);
+    document.getElementById('sys-dot').classList.add('error');
+    document.getElementById('sys-state').textContent = 'MODEL LOAD FAILED';
+    log('> FATAL: ' + err.message, 'error');
+    console.error(err);
+  }
+}
+
+// ─────────────────────────────────────────────
+// START
+// ─────────────────────────────────────────────
+async function startProctoring() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, facingMode: 'user' }, audio: false });
+    video.srcObject = stream;
+    await new Promise(res => video.addEventListener('loadeddata', res, { once: true }));
+
+    canvas.width  = video.videoWidth  || 640;
+    canvas.height = video.videoHeight || 480;
+
+    document.getElementById('start-screen').style.display  = 'none';
+    document.getElementById('main-screen').style.display   = 'block';
+    document.getElementById('sys-state').textContent = 'ACTIVE';
+
+    running      = true;
+    sessionStart = Date.now();
+    lastFpsTime  = performance.now();
+    frameCount   = 0;
+
+    log('> Camera attached. Proctoring session started.', 'info');
+    log('> Head pose monitoring — threshold ±30°', 'sys');
+    log('> Object detection — every 2 seconds', 'sys');
+
+    rafId = requestAnimationFrame(mainLoop);
+  } catch (err) {
+    log('> Camera error: ' + err.message, 'error');
+    alert('Could not access camera: ' + err.message);
+  }
+}
+
+// ─────────────────────────────────────────────
+// STOP
+// ─────────────────────────────────────────────
+function stopProctoring() {
+  running = false;
+  if (rafId) cancelAnimationFrame(rafId);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  log(`> Session ended. Final integrity score: ${score}`, score < 70 ? 'error' : 'info');
+  document.getElementById('sys-state').textContent = 'STOPPED';
+  document.getElementById('sys-dot').className = 'dot error';
+}
+
+// ─────────────────────────────────────────────
+// VIOLATION HELPER
+// ─────────────────────────────────────────────
+function flagViolation(key, msg) {
+  const now = Date.now();
+  if (cooldown[key] && now - cooldown[key] < COOLDOWN_MS) return;
+  cooldown[key] = now;
+  violations[key]++;
+  score = Math.max(0, score - 2);
+  document.getElementById('vn-' + key).textContent = violations[key];
+  document.getElementById('vc-' + key).classList.add('active');
+  updateScore();
+  log('❌ ' + msg, 'error');
+}
+
+function updateScore() {
+  const el = document.getElementById('score-circle');
+  el.textContent = score;
+  el.className = 'score-circle' + (score < 50 ? ' alert' : score < 80 ? ' warn' : '');
+}
+
+function setPill(id, state, text) {
+  const p = document.getElementById(id);
+  p.className = 'pill ' + state;
+  p.textContent = '● ' + text;
+}
+
+// ─────────────────────────────────────────────
+// MAIN LOOP
+// ─────────────────────────────────────────────
+async function mainLoop(now) {
+  if (!running) return;
+
+  // FPS
+  frameCount++;
+  if (now - lastFpsTime >= 1000) {
+    fps = Math.round(frameCount * 1000 / (now - lastFpsTime));
+    document.getElementById('fps-badge').textContent = fps + ' FPS';
+    frameCount   = 0;
+    lastFpsTime  = now;
+  }
+
+  // session timer
+  const elapsed = Math.floor((Date.now() - sessionStart) / 1000);
+  const mm = String(Math.floor(elapsed / 60)).padStart(2,'0');
+  const ss = String(elapsed % 60).padStart(2,'0');
+  document.getElementById('m-time').textContent = `${mm}:${ss}`;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // ── FACE LANDMARK ──
+  try {
+    const result = faceLandmarker.detectForVideo(video, now);
+    if (result.facialTransformationMatrixes && result.facialTransformationMatrixes.length > 0) {
+      const m   = result.facialTransformationMatrixes[0].data;
+      const sy  = Math.sqrt(m[0]*m[0] + m[4]*m[4]);
+      if (sy > 1e-6) {
+        const yaw   = Math.atan2(-m[8], sy) * (180 / Math.PI);
+        const pitch = Math.atan2(m[9], m[10]) * (180 / Math.PI);
+        document.getElementById('m-yaw').textContent = yaw.toFixed(1) + '°';
+        document.getElementById('m-yaw').className   = 'metric-val' + (Math.abs(yaw) > 30 ? ' bad' : '');
+
+        if (Math.abs(yaw) > 30) {
+          setPill('pill-pose', 'alert', 'POSE ALERT');
+          flagViolation('gaze', `Head turned — Yaw: ${yaw.toFixed(1)}°`);
+        } else {
+          setPill('pill-pose', 'ok', 'POSE OK');
+        }
+      }
+
+      // draw landmarks (small dots)
+      if (result.faceLandmarks && result.faceLandmarks[0]) {
+        ctx.fillStyle = 'rgba(0,212,255,0.4)';
+        for (const lm of result.faceLandmarks[0]) {
+          ctx.beginPath();
+          ctx.arc(lm.x * canvas.width, lm.y * canvas.height, 1.2, 0, Math.PI*2);
+          ctx.fill();
+        }
+      }
+      setPill('pill-face', 'ok', 'FACE OK');
+      document.getElementById('m-face').textContent = 'PRESENT';
+      document.getElementById('m-face').className   = 'metric-val';
+
+    } else {
+      setPill('pill-face', 'alert', 'NO FACE');
+      setPill('pill-pose', 'warn', 'POSE N/A');
+      document.getElementById('m-face').textContent = 'ABSENT';
+      document.getElementById('m-face').className   = 'metric-val bad';
+      document.getElementById('m-yaw').textContent  = 'N/A';
+      flagViolation('face', 'Face not detected — absent or covered');
+    }
+  } catch(e) { /* frame skip */ }
+
+  // ── COCO-SSD (every 2s) ──
+  if (Date.now() - lastYoloTime > 2000) {
+    lastYoloTime = Date.now();
+    try {
+      const predictions = await cocoModel.detect(video);
+      let personCount   = 0;
+      let flaggedItems  = [];
+
+      for (const p of predictions) {
+        const [x, y, w, h] = p.bbox;
+        const label  = p.class;
+        const conf   = (p.score * 100).toFixed(0);
+        const isBad  = FLAGGED_OBJECTS.includes(label) || label === 'person';
+
+        // draw box (mirrored)
+        const mx = canvas.width - x - w;
+        ctx.strokeStyle = isBad ? '#ff3c6e' : '#00d4ff';
+        ctx.lineWidth   = isBad ? 2.5 : 1.5;
+        ctx.strokeRect(mx, y, w, h);
+
+        // label bg
+        ctx.fillStyle = isBad ? 'rgba(255,60,110,0.75)' : 'rgba(0,212,255,0.65)';
+        const lw = ctx.measureText(`${label} ${conf}%`).width + 10;
+        ctx.fillRect(mx, y - 18, lw, 18);
+        ctx.fillStyle = '#fff';
+        ctx.font      = 'bold 11px monospace';
+        ctx.fillText(`${label} ${conf}%`, mx + 5, y - 5);
+
+        if (label === 'person') personCount++;
+        if (FLAGGED_OBJECTS.includes(label)) flaggedItems.push(label);
+      }
+
+      // update metrics
+      document.getElementById('m-persons').textContent = personCount;
+      document.getElementById('m-persons').className   = 'metric-val' + (personCount > 1 ? ' bad' : '');
+      document.getElementById('m-objects').textContent = flaggedItems.length;
+      document.getElementById('m-objects').className   = 'metric-val' + (flaggedItems.length > 0 ? ' bad' : '');
+
+      if (personCount > 1) {
+        setPill('pill-multi', 'alert', 'MULTI PERSON');
+        flagViolation('multi', `Multiple persons detected (${personCount})`);
+      } else {
+        setPill('pill-multi', personCount === 1 ? 'ok' : 'warn', personCount === 1 ? '1 PERSON' : 'NO PERSON');
+      }
+
+      if (flaggedItems.length > 0) {
+        setPill('pill-obj', 'alert', 'OBJECT ALERT');
+        flagViolation('obj', `Prohibited objects: ${[...new Set(flaggedItems)].join(', ')}`);
+      } else {
+        setPill('pill-obj', 'ok', 'CLEAR');
+      }
+
+    } catch(e) { /* skip */ }
+  }
+
+  rafId = requestAnimationFrame(mainLoop);
+}
+
+// ─────────────────────────────────────────────
+// BOOT
+// ─────────────────────────────────────────────
+window.addEventListener('load', loadModels);
+</script>
+</body>
+</html>
